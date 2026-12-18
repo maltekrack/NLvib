@@ -211,7 +211,7 @@ for i = 1:length(q0)
 
     % Compute Response
     [q,u,fnl,Solinfo] = sim_leapfrogRegularNL(t,[q0(i);q0(i)], ...
-                                        [u0(i);0],system_reg_slider,Sopt);
+                                        [u0(i);0],system_reg_slider);
     
     % Assign simualted trajectories
     % We include information about
