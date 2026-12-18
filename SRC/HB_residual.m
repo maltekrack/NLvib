@@ -222,6 +222,31 @@ for nl=1:length(nonlinear_elements)
                     repmat(qnl.*qnldot,1,size(dqnl,2)).*dqnl + ...
                     nonlinear_elements{nl}.damping*...
                     repmat(qnl.^2,1,size(dqnl,2)).*dqnldot;
+            case 'polynomialspring'
+                fnl = nonlinear_elements{nl}.stiffness*(qnl).^(...
+                                nonlinear_elements{nl}.exponent);
+                dfnl = nonlinear_elements{nl}.stiffness*...
+                       nonlinear_elements{nl}.exponent*...
+                        repmat(qnl.^(nonlinear_elements{nl}.exponent-1),...
+                        1,size(dqnl,2)).*dqnl;
+                if nonlinear_elements{nl}.exponent<1
+                    error(['Exponent of nonlinear element ...' ...
+                        '<polynomialspring> must be larger than 1.'])
+                end
+            case 'polynomialdamper'
+                qnldot = real(H_iDFT*(1i*Om*(0:H)'.*(W'*Q)));
+                dqnldot = real(H_iDFT*(1i*Om*repmat((0:H)',1,size(dQ,2)).*...
+                    (W'*dQ))) + real(H_iDFT*(1i*(0:H)'.*(W'*Q))*dOm);
+                fnl = nonlinear_elements{nl}.damping*(qnldot).^(...
+                                nonlinear_elements{nl}.exponent);
+                dfnl = nonlinear_elements{nl}.damping*...
+                    nonlinear_elements{nl}.exponent*...
+                    repmat(qnldot.^(nonlinear_elements{nl}.exponent-1),...
+                    1,size(dqnldot,2)).*dqnldot;
+                if nonlinear_elements{nl}.exponent<1
+                    error(['Exponent of nonlinear element ...' ...
+                        '<polynomialdamper> must be larger than 1.'])
+                end
             case 'tanhdryfriction'
                 % In this case, also the velocity is required
                 % Frequency domain derivative matrix and its derivative w.r.t. Om
@@ -276,7 +301,79 @@ for nl=1:length(nonlinear_elements)
                         dfnl(ij,:) = k*(dqnl(ij,:)-dqnl(ij-1,:))+...
                             dfnl(ij-1,:);
                     end
+                end           
+
+            case 'elasticdryfrictionerf'
+                % Throw error if the nonlinear element has not been 
+                % declared as hysteretic
+                if ~nonlinear_elements{nl}.ishysteretic
+                    error(['Nonlinear elements of type ' ...
+                          '<elasticdryfrictionerf> must have property ' ...
+                          '<ishysteretic> set to 1.']);
                 end
+
+                % Constants for calculation of fnl and regularization
+                k = nonlinear_elements{nl}.stiffness;
+                fc = nonlinear_elements{nl}.friction_limit_force;
+                eps = nonlinear_elements{nl}.eps;
+
+                % Hidden coordinate of the slider is treated implicitly
+                % and solved with a backward Euler scheme.
+                % qslS  - Slider coordinate at start of timestep
+                % qslE  - Slider coordinate at end of timestep
+                % dt    - Timestep 2*pi/(Om*N);
+
+                % Initialize
+                qsl     = zeros(size(qnl));
+                dqslS   = 0;
+                fnl     = zeros(size(qnl));
+                dfnl    = zeros(length(qnl), size(dqnl, 2));
+                dt      = 2*pi/(Om*N);
+
+                % Define force residual of regularized system:
+                %   R = k * (qnl - qsl) - fc *erf(usl/eps) != 0
+                % using the approximation usl = (qslE - qslS)/dt
+                forceResi = @(qnl, qslS, qslE) ...
+                        k*(qnl - qslE) - fc*erf((qslE - qslS) / (dt*eps));
+
+                for i = 2:length(qnl)
+
+                    % Solve force balance for qsl
+                    qsl(i) = fzero(@(s) forceResi(qnl(i), qsl(i-1), s), ...
+                                                       sort([qsl(i-1), ...
+                                                       qnl(i)]));
+
+                    % Calculate fnl
+                    fnl(i) = k * (qnl(i) - qsl(i));
+
+                    % Sensitivity of the slider position:
+                    % d/dt dqsl = 1/(dfnl_dusl) * k * (dqnl - dqsl)
+
+                    % First calculate slider velocity by 
+                    % backward difference (1st order)
+                    usl = (qsl(i) - qsl(i-1)) / dt;
+
+                    % Calculate derivative of fnl w.r.t. slider velocity
+                    dfnl_dusl = (2*fc)/(eps * sqrt(pi)) * ...
+                                        exp(-(usl/eps)^2);
+
+                    % Calculate derivative of slider coordinate
+                    % with implicit euler step
+                    dqsl = (dfnl_dusl/dt*dqslS + k*dqnl(i,:) - ...
+                            dfnl_dusl/dt*usl*dt/Om*dOm) / ...
+                            (k + dfnl_dusl/dt);
+
+                    % Calculate derivative of slider velocity
+                    dusl = (dqsl - dqslS)/dt + ...
+                        usl/Om * dOm;
+
+                    % Calculate derivative of fnl
+                    dfnl(i,:) = dfnl_dusl * dusl;
+
+                    % Update sensitivity state for the next time step
+                    dqslS = dqsl;
+                end
+
             otherwise
                 error(['Unknown nonlinear element ' ...
                     nonlinear_elements{nl}.type '.']);
